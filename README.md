@@ -138,7 +138,3 @@ client/src/
   components/       Spreadsheet, TopBar, SheetTabs, StudioBoard, WorkshopReport, dialogs/
 e2e/                Playwright tests
 ```
-
-## License
-
-[MIT](LICENSE)
