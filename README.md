@@ -2,45 +2,71 @@
 
 [![CI](https://github.com/rivkaamar/studio-arrivals-demo/actions/workflows/ci.yml/badge.svg)](https://github.com/rivkaamar/studio-arrivals-demo/actions/workflows/ci.yml)
 
-A full-stack operations and attendance management platform built for multi-location workshop studios tracking health-fund (HMO) commitments.
+**Three workshop studios tracked their health-fund commitments in hand-kept Google Sheets.
+Every arrival had to be matched by hand to the right commitment, counted toward its 10 visits,
+and reported to the health fund at the end of the month. This app does that matching for them.**
 
-Instead of manually matching daily arrivals to valid commitments in spreadsheets, secretaries enter a date and a name in a keyboard-first, Google Sheets-style interface. The server automatically resolves the patient, selects the active commitment for that date, tracks visit counts (up to 10 visits per commitment), highlights row status (green for valid, yellow on the 10th visit, red when missing or invalid), and generates monthly workshop reports.
+The secretary types two things, a date and a name, in a sheet that looks and works like Google Sheets.
+The server finds the patient, picks the commitment that is valid on that date, counts the visit,
+and colors the row: green when it's fine, yellow on the 10th visit, red when something is wrong.
+The monthly report to the health fund is then one click.
 
-The app also includes a built-in **Model Context Protocol (MCP) server** (implemented directly over stateless HTTP JSON-RPC with no external SDK) so AI assistants can query and update sheets through the exact same domain rules and audit log.
+An AI assistant can do the same through a built-in **MCP server**: *"log an arrival for Ronit today"*
+becomes a row in the sheet, checked by the same rules, written to an audit log with the old value.
 
-## Features
+![The arrivals sheet: green when the arrival is matched, yellow on the 10th visit, red when there is an overflow or no valid commitment](docs/screenshots/arrivals.svg)
 
-- **Multi-studio configuration:** Per-studio rules (commitment validity duration, display columns, reporting accounts, ID formatting) live in a single declarative config (`server/src/studios.js`).
-- **Role-based access:**
-  - **Secretary:** Private shareable studio link (no password) to record, edit, and delete arrivals, export sheets, and view absence lists for their studio only.
-  - **Manager:** Full access across all studios (Studio Alpha, Studio Beta, Studio Gamma) for patients, commitments, Excel/Google Sheets imports, history, workshop reporting, studio links, and bot keys.
-  - **Owner:** Cross-studio reconciliation board comparing opened commitments against health-fund payment reports.
-  - **AI Assistant (MCP):** Authenticated via Bearer bot key over `/mcp` with 15 domain-level tools and full audit logging.
-- **Custom RTL spreadsheet UI:** Built from scratch in React + Vite with keyboard navigation, cell selection ranges, in-cell editing with autocomplete, column filters, copy/paste, and a custom date picker.
-- **Pure-function business logic:** Arrival matching, visit counting, and workshop reporting rules are isolated in `server/src/logic.js` and thoroughly unit-tested.
-- **Full audit trail:** Every write—whether from the web UI or the MCP endpoint—records actor, timestamp, before/after state, and target in SQLite.
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/commitments.svg" alt="The commitments sheet: valid until, visits used, visits left, status"></td>
+    <td width="50%"><img src="docs/screenshots/absences.svg" alt="Absences: commitments opened in a month with no arrival between two dates"></td>
+  </tr>
+  <tr>
+    <td><b>Commitments.</b> Valid-until, visits used and left, and status are all computed.</td>
+    <td><b>Absences.</b> Who opened a commitment and stopped coming, to call back.</td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/owner-board.svg" alt="The owner's board: commitments opened in a month and how many visits the health fund paid for"></td>
+    <td>
+      <b>The owner's board.</b> For each client studio: the commitments opened in a month,
+      against the health fund's own report of what it paid for (10/10, 8/10, not reported).
+      <br><br>
+      All screenshots are from the demo, with made-up data
+      (<code>node scripts/screenshots.mjs</code> retakes them).
+    </td>
+  </tr>
+</table>
+
+## What each role sees
+
+| Role | Signs in with | Can do |
+| --- | --- | --- |
+| Secretary | the studio's private link, no password | record, edit and delete arrivals in her own studio only; export; absences |
+| Manager | username and password | all three studios (Studio Alpha, Studio Beta, Studio Gamma): patients, commitments, imports, studio links, the bot key, workshop reports, and the review sheet |
+| Owner | username and password | a board per client studio: commitments opened vs. what the health fund paid |
+| AI assistant | a bot key, over MCP | 15 tools in the sheet's own terms (patient, commitment, arrival), every change logged |
 
 ## Architecture
 
 ```mermaid
 flowchart LR
   subgraph Browser
-    UI["React Spreadsheet UI<br/>(Vite, RTL, keyboard-first)"]
+    UI["React sheet<br/>(Vite, RTL, keyboard-first)"]
   end
-  Bot["AI Assistant<br/>(Any MCP client)"]
+  Bot["AI assistant<br/>(Claude, any MCP client)"]
 
-  subgraph Server["Node 22+ · Express"]
-    REST["REST API<br/>auth · sheet · report · owner"]
-    MCP["MCP Endpoint /mcp<br/>JSON-RPC, 15 tools"]
-    Sheet["sheet.js<br/>writes + audit log"]
-    Logic["logic.js<br/>pure matching & reporting rules"]
-    Rules["studios.js<br/>per-studio configuration"]
-    Excel["excel.js<br/>XLSX/CSV imports & exports"]
+  subgraph Server["Node 22 · Express"]
+    REST["REST routes<br/>auth · sheet · report · owner"]
+    MCP["MCP endpoint /mcp<br/>JSON-RPC, 15 tools"]
+    Sheet["sheet.js<br/>writes + change log"]
+    Logic["logic.js<br/>pure rules: which commitment,<br/>visit count, status"]
+    Rules["studios.js<br/>per-studio settings"]
+    Excel["excel.js<br/>imports, health-fund report"]
   end
 
   DB[("SQLite<br/>node:sqlite")]
 
-  UI -- "fetch + polling" --> REST
+  UI -- "fetch + poll every 4s" --> REST
   Bot -- "Bearer bot key" --> MCP
   REST --> Sheet
   MCP --> Sheet
@@ -50,40 +76,68 @@ flowchart LR
   Sheet --> DB
 ```
 
-## Tech Stack
+Both the web app and the bot go through the same `sheet.js` functions, so there is one set of rules
+and one audit log, whoever makes the change.
 
-- **Frontend:** React 18, Vite, Vitest, React Testing Library
-- **Backend:** Node.js 22+ (built-in `node:sqlite` & `node:test`), Express, Multer, SheetJS (`xlsx`)
-- **Testing:** Unit & API integration tests (Node test runner + Vitest), Playwright E2E tests
-- **Containerization:** Docker (multi-stage build)
+## Design decisions worth a look
 
-## Local Development
+- **The rules are pure functions.** `assignArrivals` in [`server/src/logic.js`](server/src/logic.js) takes patients,
+  commitments and arrivals and returns every arrival's commitment, visit number and status. Nothing is stored
+  that can be recomputed, so editing an old date re-sorts everything after it correctly. It is unit-tested on its own.
+- **Studio differences are configuration, not special cases.** How long a commitment stays valid
+  (three months at Studio Alpha, two at Studio Beta and Studio Gamma) lives in [`server/src/studios.js`](server/src/studios.js);
+  the server, the bot's instructions and the UI's columns all read it from there.
+- **An MCP server with no SDK.** [`server/src/mcp.js`](server/src/mcp.js) implements the protocol's stateless
+  HTTP transport directly, with a small schema builder that gives both the JSON Schema and the argument check.
+  Tools answer in domain terms and return only the rows asked for, to keep each call small.
+- **Every write is audited.** The change log keeps who changed what, with the value before and after.
+- **Links instead of passwords for secretaries.** Each studio has a link that opens its sheet, like a shared
+  Google Sheet. Renewing it ends every session opened through the old one.
+- **A spreadsheet UI built from scratch.** Selection ranges, keyboard navigation, in-cell editing with
+  autocomplete, copy, a date picker, Hebrew right-to-left. Rows stay where they were typed, like a real sheet.
 
-Requires **Node.js 22+** (for the built-in `node:sqlite` module).
+## Running it
+
+Node.js 22+ is required (for the built-in `node:sqlite`).
 
 ```bash
 npm install
-npm run dev        # Starts Express API + Vite dev server (http://localhost:5173) with sample data
+npm run dev        # http://localhost:5173, with sample data and quick sign-in buttons
 ```
-
-In development mode, the login screen provides one-click demo buttons for each studio secretary (`alpha`, `beta`, `gamma`) and the `manager` role.
-
-## Running Tests & Build
 
 ```bash
-npm test           # Run server tests (node:test) and client tests (Vitest)
-npm run build      # Build production frontend bundle
-npm run test:e2e   # Run Playwright end-to-end tests
+npm test           # server (node:test) and client (Vitest + Testing Library)
+npm run build      # production frontend bundle
+npm run test:e2e   # Playwright: sign in, record an arrival, see it matched and colored
 ```
 
-## Running with Docker
+Or run with Docker:
 
 ```bash
 docker build -t studio-arrivals-demo .
 docker run -p 3001:3001 studio-arrivals-demo
 ```
 
-Then open `http://localhost:3001`.
+## Project layout
+
+```
+server/src/
+  index.js          app setup
+  routes/           auth, sheet, report, bot key, owner board
+  http/             shared middleware: auth checks, uploads
+  studios.js        per-studio settings
+  logic.js          pure business rules (+ logic.test.js)
+  sheet.js          reads and writes, change log
+  report.js         monthly workshop reporting
+  mcp.js            the MCP server for the AI assistant
+  excel.js          Excel/CSV import and the health-fund report
+client/src/
+  App.jsx           the screen, put together
+  hooks/            session, sheet editing, month tabs, toasts
+  sheet/            column definitions and row layout (pure, tested)
+  components/       Spreadsheet, TopBar, SheetTabs, StudioBoard, WorkshopReport, dialogs/
+e2e/                Playwright tests
+```
 
 ## License
 

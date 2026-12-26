@@ -76,6 +76,7 @@ export default function StudioBoard({ studioId, studioName, version, showToast }
     <>
       <StudioSheet
         key={studioId}
+        studioId={studioId}
         board={board?.studio?.id === studioId ? board : null}
         year={year}
         years={years}
@@ -149,7 +150,7 @@ function registryColumns(year) {
 
 const LOCKED = 'הלוח לקריאה בלבד. משנים התחייבויות בגיליון ההתחייבויות';
 
-function StudioSheet({ board, year, years, onYear, onUploadReport, onDownload }) {
+function StudioSheet({ studioId, board, year, years, onYear, onUploadReport, onDownload }) {
   const [sheet, setSheet] = useState('');
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef(null);

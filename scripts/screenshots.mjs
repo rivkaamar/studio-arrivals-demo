@@ -33,8 +33,8 @@ async function shot(name) {
 
 // The arrivals sheet, as the manager sees it: this month, with every status color.
 await signIn('כניסה כמנהלת');
-const lastMonth = await page.locator('.tab:not(.add)').nth(-3).innerText();
-await page.getByRole('button', { name: lastMonth, exact: true }).click();
+const monthTab = page.locator('.tabs .tab:not(.add)', { hasText: /202\d/ }).last();
+await monthTab.click();
 await page.locator('[data-cell="3-1"]').click();
 await shot('arrivals');
 
